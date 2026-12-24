@@ -76,6 +76,21 @@
           <input id="presetName" type="text" maxlength="48" placeholder="Preset name" autocomplete="off" aria-label="Preset name">
           <button id="btnSave" class="btn btn-primary" disabled>Save</button>
         </div>
+        <div class="import-box">
+          <label class="field import-field" for="importStudio">
+            <span>Upload presets to</span>
+            <select id="importStudio" aria-label="Preset category">
+              <option value="jpg" selected>JPG Studio</option>
+              <option value="png">PNG Studio</option>
+              <option value="set">Poster-Set Studio</option>
+              <option value="seamless">Seamless Pattern Studio</option>
+              <option value="all">All studios</option>
+            </select>
+          </label>
+          <button id="btnImport" class="btn btn-soft" type="button">Import preset JSON</button>
+          <input id="importFile" type="file" accept=".json,application/json" multiple hidden>
+        </div>
+        <p class="hint tight">Upload a preset JSON file. Presets show in the studio you pick. A "studio" or "category" field in the file wins over the picker.</p>
         <div id="presetList" class="preset-list"></div>
         <p class="hint">Saved in this browser with local storage. Load, duplicate or delete any preset.</p>
       </section>

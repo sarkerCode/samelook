@@ -41,6 +41,7 @@ import {
 } from './seamless.js';
 import { createZipBytes } from './zip.js';
 import { normalizeHex, clamp, deepClone, uid, mulberry32, slugify, seedList } from './util.js';
+import { STUDIO_LABELS, normalizeStudio, parsePresetsFile } from './importer.js';
 
 const SAVED_KEY = 'samelook.saved.v1';
 const DRAFT_KEY = 'samelook.draft.v1';
@@ -61,6 +62,9 @@ const els = {
   btnSave: $('btnSave'),
   presetList: $('presetList'),
   presetCount: $('presetCount'),
+  importStudio: $('importStudio'),
+  btnImport: $('btnImport'),
+  importFile: $('importFile'),
   stageMeta: $('stageMeta'),
   emptyState: $('emptyState'),
   previewImg: $('previewImg'),
@@ -479,13 +483,18 @@ function showSvg(img, oldUrl, svg) {
 }
 
 // Fill a studio's "source preset" select from the current, extracted and saved presets.
-function refreshSourceOptions(select, currentKey, updateButtons) {
+// studio ('set', 'jpg', 'png', 'seamless') keeps only presets made for that studio plus shared ones.
+function refreshSourceOptions(select, currentKey, updateButtons, studio) {
   const opts = [];
   if (state.preset) opts.push({ value: 'current', label: 'Current poster (with your edits)' });
   if (state.extracted) opts.push({ value: 'extracted', label: 'Last extracted from image' });
-  for (const s of state.saved) opts.push({ value: 'saved:' + s.id, label: 'Saved: ' + s.name });
+  for (const s of state.saved) {
+    const tag = s.studio || 'all';
+    if (studio && tag !== 'all' && tag !== studio) continue;
+    opts.push({ value: 'saved:' + s.id, label: 'Saved: ' + s.name });
+  }
   if (!opts.length) {
-    select.innerHTML = '<option value="">No preset yet — upload a JPG in Preset Maker first</option>';
+    select.innerHTML = '<option value="">No preset for this studio yet — import presets or save one in Preset Maker</option>';
     select.disabled = true;
   } else {
     const prev = select.value;
@@ -613,6 +622,7 @@ function loadSaved() {
           id: String(e.id),
           name: String(e.name || 'Untitled preset'),
           savedAt: e.savedAt || Date.now(),
+          studio: normalizeStudio(e.studio) || 'all',
           preset: normalizePreset({ ...e.preset, id: e.id, name: e.name || 'Untitled preset' }),
         }));
     }
@@ -1009,6 +1019,15 @@ function renderPresetList() {
     const small = document.createElement('small');
     small.textContent = `${STYLE_LABELS[entry.preset.style] || entry.preset.style} · ${entry.preset.width}×${entry.preset.height}`;
     info.append(strong, small);
+    const tag = entry.studio && entry.studio !== 'all' ? entry.studio : null;
+    if (tag) {
+      const chip = document.createElement('span');
+      chip.className = 'preset-tag';
+      chip.dataset.studio = tag;
+      chip.textContent = STUDIO_LABELS[tag] || tag;
+      chip.title = 'Shows in ' + (STUDIO_LABELS[tag] || tag);
+      info.append(chip);
+    }
     loadBtn.append(img, info);
 
     const acts = document.createElement('div');
@@ -1075,7 +1094,7 @@ function saveCurrentPreset() {
   } else {
     const id = uid('preset');
     presetCopy.id = id;
-    state.saved.unshift({ id, name, savedAt: Date.now(), preset: presetCopy });
+    state.saved.unshift({ id, name, savedAt: Date.now(), studio: 'all', preset: presetCopy });
     message = `Saved "${name}".`;
   }
   p.id = presetCopy.id;
@@ -1119,7 +1138,7 @@ function onPresetListClick(e) {
   } else if (act === 'dup') {
     const name = uniqueName(entry.name + ' copy', state.saved.map((s) => s.name));
     const copyPreset = duplicatePreset(entry.preset, name);
-    const copy = { id: uid('preset'), name, savedAt: Date.now(), preset: copyPreset };
+    const copy = { id: uid('preset'), name, savedAt: Date.now(), studio: entry.studio || 'all', preset: copyPreset };
     copyPreset.id = copy.id;
     copyPreset.name = name;
     state.saved.unshift(copy);
@@ -1136,6 +1155,54 @@ function onPresetListClick(e) {
     scheduleDraftSave();
     toast(`Deleted "${entry.name}".`);
   }
+}
+
+// Import preset JSON files. Each preset goes to its own studio field, or to the menu choice.
+async function handleImportFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const studio = normalizeStudio(els.importStudio.value) || 'jpg';
+  const names = state.saved.map((s) => s.name);
+  const added = [];
+  let skipped = 0;
+  let badFiles = 0;
+
+  for (const file of files) {
+    let text = '';
+    try {
+      text = await file.text();
+    } catch {
+      badFiles++;
+      continue;
+    }
+    const res = parsePresetsFile(text, studio, { existingNames: names, makeId: () => uid('preset') });
+    if (res.error) { badFiles++; continue; }
+    for (const e of res.entries) added.push(e);
+    names.push(...res.entries.map((e) => e.name));
+    skipped += res.skipped;
+  }
+
+  if (added.length) {
+    const before = state.saved;
+    state.saved = [...added, ...state.saved];
+    if (!persistSaved()) {
+      state.saved = before;
+    } else {
+      renderPresetList();
+      scheduleDraftSave();
+    }
+  }
+
+  if (!added.length) {
+    toast(badFiles && !skipped
+      ? 'Could not read that file. Please pick a preset JSON file.'
+      : 'No presets found in that file.');
+    return;
+  }
+  const parts = [];
+  if (badFiles) parts.push(`${badFiles} file${badFiles === 1 ? '' : 's'} could not be read`);
+  if (skipped) parts.push(`${skipped} item${skipped === 1 ? '' : 's'} skipped`);
+  toast(`Imported ${added.length} preset${added.length === 1 ? '' : 's'}.` + (parts.length ? ' ' + parts.join(', ') + '.' : ''));
 }
 
 function loadSample() {
@@ -1419,7 +1486,7 @@ function resolveSourcePreset(sourceKey) {
 }
 
 function refreshSetSourceOptions() {
-  refreshSourceOptions(els.setSource, state.set && state.set.sourceKey, updateSetBuildButtons);
+  refreshSourceOptions(els.setSource, state.set && state.set.sourceKey, updateSetBuildButtons, 'set');
 }
 
 function updateSetBuildButtons() {
@@ -1891,7 +1958,7 @@ function bindSetEvents() {
 // JPG Studio
 // ---------------------------------------------------------------------------
 function refreshJpgSourceOptions() {
-  refreshSourceOptions(els.jpgSource, state.batch && state.batch.sourceKey, updateJpgBuildButtons);
+  refreshSourceOptions(els.jpgSource, state.batch && state.batch.sourceKey, updateJpgBuildButtons, 'jpg');
 }
 
 function updateJpgBuildButtons() {
@@ -2663,6 +2730,12 @@ function bindEvents() {
   });
   els.presetName.addEventListener('input', scheduleDraftSave);
   els.presetList.addEventListener('click', onPresetListClick);
+  els.btnImport.addEventListener('click', () => els.importFile.click());
+  els.importFile.addEventListener('change', async () => {
+    const files = els.importFile.files;
+    await handleImportFiles(files);
+    els.importFile.value = '';
+  });
 
   // ---- Text ----
   els.fTitle.addEventListener('input', () => {
@@ -2821,7 +2894,7 @@ function bindEvents() {
 // PNG Studio
 // ---------------------------------------------------------------------------
 function refreshPngSourceOptions() {
-  refreshSourceOptions(els.pngSource, state.element && state.element.sourceKey, updatePngButtons);
+  refreshSourceOptions(els.pngSource, state.element && state.element.sourceKey, updatePngButtons, 'png');
 }
 
 function updatePngButtons() {
@@ -3199,7 +3272,7 @@ function bindPngEvents() {
 // Seamless Pattern Studio
 // ---------------------------------------------------------------------------
 function refreshSeSourceOptions() {
-  refreshSourceOptions(els.seSource, state.pattern && state.pattern.sourceKey, updateSeButtons);
+  refreshSourceOptions(els.seSource, state.pattern && state.pattern.sourceKey, updateSeButtons, 'seamless');
 }
 
 function updateSeButtons() {
